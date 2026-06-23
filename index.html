@@ -1,1 +1,423 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Game Labirin Api</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #050505;
+            color: #fff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+        }
 
+        #gameContainer {
+            position: absolute; /* Ubah menjadi absolute agar memenuhi layar */
+            top: 0; left: 0; right: 0; bottom: 0;
+            box-shadow: 0 0 20px rgba(255, 100, 0, 0.3);
+            background-color: #000;
+            overflow: hidden;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #uiLayer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #messageBox {
+            background: rgba(0, 0, 0, 0.9);
+            border: 2px solid #ff6600;
+            border-radius: 10px;
+            padding: 20px 40px;
+            text-align: center;
+            display: none;
+            pointer-events: auto;
+            box-shadow: 0 0 30px rgba(255, 100, 0, 0.5);
+        }
+
+        #messageBox h1 { color: #ffaa00; margin-top: 0; }
+
+        button {
+            background: linear-gradient(180deg, #ff8800 0%, #cc4400 100%);
+            border: none;
+            color: white;
+            padding: 10px 20px;
+            font-size: 16px;
+            border-radius: 5px;
+            cursor: pointer;
+            margin-top: 15px;
+            font-weight: bold;
+        }
+
+        button:hover { background: linear-gradient(180deg, #ffaa00 0%, #ee5500 100%); }
+
+        #controls { 
+            position: absolute; 
+            bottom: 20px; 
+            text-align: center; 
+            color: rgba(255, 255, 255, 0.5); 
+            width: 100%;
+            pointer-events: none;
+            z-index: 10;
+        }
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #ffaa00; font-size: 20px; }
+    </style>
+</head>
+<body>
+
+    <div id="gameContainer">
+        <div id="loading">Memuat Aset Game...</div>
+        <canvas id="gameCanvas"></canvas>
+        <div id="uiLayer">
+            <div id="messageBox">
+                <h1 id="messageTitle">Game Over</h1>
+                <p id="messageText">Anda telah keluar dari labirin!</p>
+                <button id="restartBtn">Main Lagi</button>
+            </div>
+        </div>
+    </div>
+    <div id="controls">
+        Gunakan tombol arah (panah) atau WASD di keyboard untuk menggerakkan api.
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const loadingText = document.getElementById('loading');
+        
+        // Konfigurasi Grid Labirin (Sangat Sulit & Besar)
+        const COLS = 121; // Ditingkatkan agar lebih luas dan sulit
+        const ROWS = 121; // Ditingkatkan agar lebih luas dan sulit
+        const TILE_SIZE = 32;
+        
+        // Canvas akan menyesuaikan ukuran layar
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // Aset URL
+        const ASSETS_URL = {
+            flame: 'https://raw.githubusercontent.com/fauzanbunz/beetlez/main/flames%202.png',
+            floor: 'https://raw.githubusercontent.com/fauzanbunz/beetlez/main/ChatGPT%20Image%2023%20Jun%202026%2C%2018.46.03.png',
+            wall1: 'https://raw.githubusercontent.com/fauzanbunz/beetlez/main/tile1.png',
+            wall2: 'https://raw.githubusercontent.com/fauzanbunz/beetlez/main/tile2.png'
+        };
+
+        const images = {};
+        let assetsLoaded = false;
+
+        // Game State
+        let grid = [];
+        let player = { c: 1, r: 1, x: 32, y: 32 };
+        const START_POS = { c: 1, r: 1 };
+        const END_POS = { c: COLS - 2, r: ROWS - 2 };
+        let gameOver = false;
+        
+        // Variabel Animasi Api
+        let currentFrame = 0;
+        let frameDelay = 0;
+        const FLAME_FRAMES = 12; // 12 Frame animasi
+        const SPRITE_COLS = 12; // Ubah menjadi 12 Kolom (karena semua dalam 1 baris)
+        const SPRITE_ROWS = 1; // Ubah menjadi 1 Baris
+        
+        // Pencahayaan
+        let lightFlicker = 0;
+
+        // Fungsi memuat gambar
+        function loadImage(name, src) {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.crossOrigin = 'Anonymous';
+                img.onload = () => { images[name] = img; resolve(true); };
+                img.onerror = () => { images[name] = null; resolve(false); }; // Fallback jika gagal
+                img.src = src;
+            });
+        }
+
+        // Generator Labirin (Prim's Algorithm) untuk cabang yang jauh lebih banyak
+        function generateMaze() {
+            for (let r = 0; r < ROWS; r++) {
+                grid[r] = [];
+                for (let c = 0; c < COLS; c++) {
+                    grid[r][c] = {
+                        isWall: true, 
+                        wallType: Math.random() < 0.5 ? 'wall1' : 'wall2' 
+                    };
+                }
+            }
+
+            let frontier = [];
+            grid[START_POS.r][START_POS.c].isWall = false;
+
+            function addFrontier(r, c) {
+                if (r > 1 && grid[r-2][c].isWall) frontier.push({r: r-2, c: c});
+                if (r < ROWS-2 && grid[r+2][c].isWall) frontier.push({r: r+2, c: c});
+                if (c > 1 && grid[r][c-2].isWall) frontier.push({r: r, c: c-2});
+                if (c < COLS-2 && grid[r][c+2].isWall) frontier.push({r: r, c: c+2});
+            }
+
+            function getEmptyNeighbors(r, c) {
+                let n = [];
+                if (r > 1 && !grid[r-2][c].isWall) n.push({r: r-2, c: c});
+                if (r < ROWS-2 && !grid[r+2][c].isWall) n.push({r: r+2, c: c});
+                if (c > 1 && !grid[r][c-2].isWall) n.push({r: r, c: c-2});
+                if (c < COLS-2 && !grid[r][c+2].isWall) n.push({r: r, c: c+2});
+                return n;
+            }
+
+            addFrontier(START_POS.r, START_POS.c);
+
+            while (frontier.length > 0) {
+                let randIdx = Math.floor(Math.random() * frontier.length);
+                let f = frontier[randIdx];
+                frontier.splice(randIdx, 1);
+
+                if (!grid[f.r][f.c].isWall) continue; // Sudah diproses
+
+                let neighbors = getEmptyNeighbors(f.r, f.c);
+                if (neighbors.length > 0) {
+                    let n = neighbors[Math.floor(Math.random() * neighbors.length)];
+                    
+                    // Hancurkan dinding antara frontier dan tetangga yang kosong
+                    grid[f.r + (n.r - f.r) / 2][f.c + (n.c - f.c) / 2].isWall = false;
+                    grid[f.r][f.c].isWall = false;
+                    
+                    addFrontier(f.r, f.c);
+                }
+            }
+            
+            // Pastikan ujung garis finish bisa diakses
+            grid[END_POS.r][END_POS.c].isWall = false;
+            if (grid[END_POS.r - 1][END_POS.c].isWall && grid[END_POS.r][END_POS.c - 1].isWall) {
+                 grid[END_POS.r - 1][END_POS.c].isWall = false; 
+            }
+        }
+
+        async function init() {
+            // Muat semua aset secara bersamaan
+            await Promise.all([
+                loadImage('flame', ASSETS_URL.flame),
+                loadImage('floor', ASSETS_URL.floor),
+                loadImage('wall1', ASSETS_URL.wall1),
+                loadImage('wall2', ASSETS_URL.wall2)
+            ]);
+            
+            loadingText.style.display = 'none';
+            assetsLoaded = true;
+            startGame();
+        }
+
+        function startGame() {
+            generateMaze();
+            player.c = START_POS.c;
+            player.r = START_POS.r;
+            player.x = player.c * TILE_SIZE;
+            player.y = player.r * TILE_SIZE;
+            gameOver = false;
+            document.getElementById('messageBox').style.display = 'none';
+            requestAnimationFrame(gameLoop);
+        }
+
+        function update() {
+            if (gameOver) return;
+
+            // Animasi Sprite Flame (Melambat agar tidak terlalu cepat)
+            frameDelay++;
+            if (frameDelay > 4) {
+                currentFrame = (currentFrame + 1) % FLAME_FRAMES;
+                frameDelay = 0;
+            }
+
+            // Animasi Kedip Cahaya
+            lightFlicker = Math.random() * 15 - 7.5; 
+
+            // Cek Menang
+            if (player.c === END_POS.c && player.r === END_POS.r) {
+                gameOver = true;
+                document.getElementById('messageTitle').innerText = "Berhasil!";
+                document.getElementById('messageText').innerText = "Api Anda selamat dari kegelapan labirin.";
+                document.getElementById('messageBox').style.display = 'block';
+            }
+        }
+
+        function draw() {
+            // Bersihkan kanvas
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Hitung offset kamera agar player selalu di tengah layar
+            let offsetX = canvas.width / 2 - player.x - TILE_SIZE / 2;
+            let offsetY = canvas.height / 2 - player.y - TILE_SIZE / 2;
+
+            ctx.save();
+            ctx.translate(offsetX, offsetY);
+
+            // Optimasi: Hanya gambar tile yang terlihat di layar
+            let startC = Math.max(0, Math.floor(-offsetX / TILE_SIZE));
+            let endC = Math.min(COLS, Math.ceil((canvas.width - offsetX) / TILE_SIZE));
+            let startR = Math.max(0, Math.floor(-offsetY / TILE_SIZE));
+            let endR = Math.min(ROWS, Math.ceil((canvas.height - offsetY) / TILE_SIZE));
+
+            // 1. Gambar Background/Lantai dan Dinding
+            for (let r = startR; r < endR; r++) {
+                for (let c = startC; c < endC; c++) {
+                    let px = c * TILE_SIZE;
+                    let py = r * TILE_SIZE;
+                    let cell = grid[r][c];
+
+                    if (cell.isWall) {
+                        if (images[cell.wallType]) {
+                            ctx.drawImage(images[cell.wallType], px, py, TILE_SIZE, TILE_SIZE);
+                        } else {
+                            ctx.fillStyle = cell.wallType === 'wall1' ? '#333' : '#444';
+                            ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+                        }
+                    } else {
+                        if (images['floor']) {
+                            ctx.drawImage(images['floor'], px, py, TILE_SIZE, TILE_SIZE);
+                        } else {
+                            ctx.fillStyle = '#6b5e52';
+                            ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+                        }
+                    }
+                }
+            }
+
+            // Indikator Finish Line
+            ctx.fillStyle = 'rgba(255, 50, 50, 0.8)';
+            ctx.fillRect(END_POS.c * TILE_SIZE, END_POS.r * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+
+            // 2. Gambar Player (Api)
+            if (images['flame']) {
+                let img = images['flame'];
+                // Hitung dimensi satu frame sprite secara otomatis dari gambar
+                let frameWidth = img.width / SPRITE_COLS;
+                let frameHeight = img.height / SPRITE_ROWS;
+                
+                let fx = (currentFrame % SPRITE_COLS) * frameWidth;
+                let fy = Math.floor(currentFrame / SPRITE_COLS) * frameHeight;
+
+                // Pastikan rasio aspek terjaga agar gambar tidak penyet/gepeng
+                let aspectRatio = frameWidth / frameHeight;
+                let drawWidth = TILE_SIZE * 1.2; // Sedikit lebih besar dari grid agar terlihat jelas
+                let drawHeight = drawWidth / aspectRatio; // Mengunci rasio agar kotak sempurna
+
+                // Posisikan tepat di tengah kotak grid
+                let drawX = player.x + (TILE_SIZE - drawWidth) / 2;
+                let drawY = player.y + (TILE_SIZE - drawHeight) / 2 - 4; // Geser ke atas sedikit
+
+                // Menggambar frame ke canvas tanpa merusak proporsi
+                ctx.drawImage(img, fx, fy, frameWidth, frameHeight, drawX, drawY, drawWidth, drawHeight);
+            } else {
+                ctx.fillStyle = '#ffaa00';
+                ctx.beginPath();
+                ctx.arc(player.x + TILE_SIZE/2, player.y + TILE_SIZE/2, TILE_SIZE/2, 0, Math.PI*2);
+                ctx.fill();
+            }
+
+            ctx.restore();
+
+            // 3. Sistem Efek Obor / Gelap Pehat (Tidak terpengaruh kamera)
+            drawLighting();
+        }
+
+        function drawLighting() {
+            // Player selalu berada di tengah layar berkat kamera
+            let screenX = canvas.width / 2;
+            let screenY = canvas.height / 2;
+            let lightRadius = (TILE_SIZE * 4) + lightFlicker; // Radius cahaya obor
+
+            // Buat kanvas overlay untuk kegelapan
+            const darkCanvas = document.createElement('canvas');
+            darkCanvas.width = canvas.width;
+            darkCanvas.height = canvas.height;
+            const darkCtx = darkCanvas.getContext('2d');
+
+            // Hitam Pekat (Pitch Black)
+            darkCtx.fillStyle = 'rgba(0, 0, 0, 1)'; 
+            darkCtx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Buat lubang cahaya menggunakan 'destination-out'
+            darkCtx.globalCompositeOperation = 'destination-out';
+            const gradient = darkCtx.createRadialGradient(screenX, screenY, 0, screenX, screenY, lightRadius);
+            
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 1)'); // Terang penuh di tengah
+            gradient.addColorStop(0.2, 'rgba(255, 255, 255, 0.8)'); // Transisi yang sangat halus
+            gradient.addColorStop(0.6, 'rgba(255, 255, 255, 0.2)'); // Menyebar dengan lembut
+            gradient.addColorStop(1, 'rgba(255, 255, 255, 0)'); // Gelap gulita di batas radius
+
+            darkCtx.fillStyle = gradient;
+            darkCtx.beginPath();
+            darkCtx.arc(screenX, screenY, lightRadius, 0, Math.PI * 2);
+            darkCtx.fill();
+
+            // Gambar overlay di atas game utama
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.drawImage(darkCanvas, 0, 0);
+        }
+
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Kontrol Pergerakan
+        document.addEventListener('keydown', (e) => {
+            if (gameOver || !assetsLoaded) return;
+
+            let newC = player.c;
+            let newR = player.r;
+
+            switch (e.key) {
+                case 'ArrowUp': case 'w': case 'W': newR--; break;
+                case 'ArrowDown': case 's': case 'S': newR++; break;
+                case 'ArrowLeft': case 'a': case 'A': newC--; break;
+                case 'ArrowRight': case 'd': case 'D': newC++; break;
+                default: return;
+            }
+
+            e.preventDefault();
+
+            // Cek tabrakan dinding
+            if (newC >= 0 && newC < COLS && newR >= 0 && newR < ROWS) {
+                if (!grid[newR][newC].isWall) {
+                    player.c = newC;
+                    player.r = newR;
+                    player.x = player.c * TILE_SIZE;
+                    player.y = player.r * TILE_SIZE;
+                }
+            }
+        });
+
+        document.getElementById('restartBtn').addEventListener('click', startGame);
+
+        // Mulai muat aset
+        init();
+
+    </script>
+</body>
+</html>
